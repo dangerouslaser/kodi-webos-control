@@ -43,6 +43,7 @@ import contextlib
 import functools
 import hmac
 import json
+import socket
 from collections.abc import Callable
 from typing import Any
 
@@ -61,6 +62,12 @@ SELF_UPDATE_SINCE = (0, 5, 0)
 
 HELLO_TIMEOUT = 5.0
 HEARTBEAT = 2.0
+# A TV in standby leaves its connection open (Quick Start+ suspends it, network
+# included) and the heartbeat goes unacknowledged: the kernel then drops the
+# connection after this long (TCP_USER_TIMEOUT), rather than keep queueing
+# behind its retransmission backoff, which grows to two minutes. The bridge
+# connects afresh when the TV wakes.
+UNACKED_TIMEOUT = 15.0
 # After a button press the pointer stays hidden until the remote moves
 # settings.bridge_pointer_wake (in the TV's 1920-wide coordinates), so hand
 # jitter doesn't bring it back. It comes back on what the buttons focused:
@@ -480,6 +487,7 @@ class RemoteBridge:
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = (writer.get_extra_info("peername") or ("?",))[0]
+        _drop_when_unacknowledged(writer)
         try:
             hello = await self._hello(reader)
             if hello is None:
@@ -507,8 +515,12 @@ class RemoteBridge:
         finally:
             if self._clients.pop(writer, None) is not None:
                 log.info(f"remote bridge: TV at {peer} disconnected")
-                self.mapper.release_all()
-                self._on_remote("")
+                # A connection that died unnoticed (the TV went to standby) can
+                # drop after the TV has connected again: then leave the buttons
+                # held and the remote reported on the new one alone.
+                if not self._clients:
+                    self.mapper.release_all()
+                    self._on_remote("")
                 self._publish()
             writer.close()
 
@@ -886,6 +898,18 @@ class RemoteBridge:
         self._resting = None
         if self._focus is not None and self._on_screen():
             self._focus.restore()
+
+
+def _drop_when_unacknowledged(writer: asyncio.StreamWriter) -> None:
+    """Have the kernel close the connection once what's sent to the TV has gone
+    unacknowledged for UNACKED_TIMEOUT (Linux; elsewhere it lingers till the
+    system's own retransmission limit, harmless next to the TV's new one)."""
+    option = getattr(socket, "TCP_USER_TIMEOUT", None)
+    sock = writer.get_extra_info("socket")
+    if option is None or sock is None:
+        return
+    with contextlib.suppress(OSError):
+        sock.setsockopt(socket.IPPROTO_TCP, option, int(UNACKED_TIMEOUT * 1000))
 
 
 def _decode_images(raw: dict[str, Any]) -> dict[str, bytes]:
