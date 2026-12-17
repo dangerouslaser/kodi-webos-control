@@ -1574,3 +1574,62 @@ def test_receiver_input_is_learned_when_a_video_starts(kodi):
     kodi.info_labels["Window(Home).Property(Denon.Input)"] = "BD"
     service_mod.WebOsService._learn_receiver_input(SimpleNamespace(settings=Settings(receiver_input="GAME")))
     assert xbmcaddon.settings["receiver_input"] == "GAME"  # once set, kept
+
+
+async def test_a_dead_connection_dropping_late_leaves_the_tvs_new_one_alone(kodi_side):
+    # The TV woke from standby and its bridge connected afresh while its old
+    # connection still looked open here; the old one only drops later. That
+    # mustn't clear the paired remote the new one reported, or cancel a button
+    # held on it.
+    remotes: list[str] = []
+    rb = RemoteBridge(BASE, kodi_side.execute, lambda: kodi_side.on_screen,
+                      on_remote=remotes.append)
+    await rb.start()
+    try:
+        old_reader, old_writer = await connect(rb)
+        assert json.loads(await old_reader.readline()) == {"ok": True}
+        reader, writer = await connect(rb)
+        assert json.loads(await reader.readline()) == {"ok": True}
+        writer.write(json.dumps({"remote": {"model": "MR26GB", "name": "LGE MR26GB",
+                                            "paired": True}}).encode() + b"\n")
+        writer.write(json.dumps({"key": OK, "value": KEY_DOWN, "dev": 0}).encode() + b"\n")
+        await writer.drain()
+        await wait_for(lambda: remotes == ["LG MR26GB"])
+        old_writer.close()  # the dead connection drops at last
+        await wait_for(lambda: len(rb._clients) == 1)
+        await asyncio.sleep(0.25)  # past LONG_PRESS: the held OK still counts
+        writer.write(json.dumps({"key": OK, "value": KEY_UP, "dev": 0}).encode() + b"\n")
+        await writer.drain()
+        await wait_for(lambda: kodi_side.actions == ["menu"])
+        assert remotes == ["LG MR26GB"]
+        assert rb.status()["remote_bridge_connected"] is True
+        writer.write(json.dumps({"key": OK, "value": KEY_DOWN, "dev": 0}).encode() + b"\n")
+        await writer.drain()
+        await asyncio.sleep(0.05)
+        writer.close()  # the last connection, with OK held: now it's all let go
+        await wait_for(lambda: remotes == ["LG MR26GB", ""])
+        assert rb.status()["remote_bridge_connected"] is False
+        await asyncio.sleep(0.25)  # past LONG_PRESS
+        assert kodi_side.actions == ["menu"]  # no second one from the dropped hold
+    finally:
+        await rb.close()
+
+
+def test_bridge_connections_drop_when_the_tv_stops_acknowledging(monkeypatch):
+    calls = []
+
+    class Sock:
+        def setsockopt(self, *args):
+            calls.append(args)
+
+    class Writer:
+        def get_extra_info(self, name):
+            return Sock() if name == "socket" else None
+
+    monkeypatch.setattr(bridge.socket, "TCP_USER_TIMEOUT", 18, raising=False)
+    bridge._drop_when_unacknowledged(Writer())
+    assert calls == [(bridge.socket.IPPROTO_TCP, 18, 15000)]
+    monkeypatch.delattr(bridge.socket, "TCP_USER_TIMEOUT")
+    calls.clear()
+    bridge._drop_when_unacknowledged(Writer())  # not Linux: nothing to set
+    assert calls == []

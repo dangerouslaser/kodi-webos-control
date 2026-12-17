@@ -1,9 +1,9 @@
 {
   "id": "com.github.dangerouslaser.kodiremote",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "title": "Remote Bridge for Kodi",
   "appDescription": "Sends the TV remote's buttons to Kodi over the network, in place of HDMI-CEC (rooted TV with Homebrew Channel)",
-  "ipk": "com.github.dangerouslaser.kodiremote_0.6.5_all.ipk",
-  "size": 26196,
-  "sha256": "7072e7c2c3542c64aa1fe3a5cd46aed09f658c1616903ab62bee9aca6c0ee029"
+  "ipk": "com.github.dangerouslaser.kodiremote_0.6.6_all.ipk",
+  "size": 27486,
+  "sha256": "a6a63f8bea682809250c96610d5d392a794e06fdaa3a9507e8ef2c818b413190"
 }
